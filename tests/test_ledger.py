@@ -1,0 +1,221 @@
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from actually_ai.cli import main  # noqa: E402
+from actually_ai.ledger import build  # noqa: E402
+from actually_ai.parse import find_sessions, read_session  # noqa: E402
+from actually_ai.report import render  # noqa: E402
+from helpers import Transcript  # noqa: E402
+
+
+def ledger(t: Transcript, **kw):
+    return build([read_session(t.write())], **kw)
+
+
+def one_turn() -> Transcript:
+    """You ask, the model thinks 4 s, runs Bash for 10 s, answers 2 s later."""
+    return (Transcript()
+            .prompt(0)
+            .tool_call(4, "m1", "Bash", "t1")
+            .result(14, "t1")
+            .model(16, "m2", stop="end_turn")
+            .hook(17))
+
+
+class TimeSplit(unittest.TestCase):
+    def test_each_gap_goes_to_what_ended_it(self):
+        led = ledger(one_turn())
+        self.assertEqual(led.model_s, 6)
+        self.assertEqual(led.tool_s, {"Bash": 10})
+        self.assertEqual(led.hook_s, 1)
+        self.assertEqual(led.busy_s, 17)
+        self.assertAlmostEqual(led.share(led.ai_s), 6 / 17)
+
+    def test_your_next_prompt_is_your_time(self):
+        led = ledger(one_turn().prompt(77).model(80, "m3", stop="end_turn"))
+        self.assertEqual(led.you_s, 60)
+        self.assertEqual(led.model_s, 9)
+
+    def test_a_scheduled_prompt_after_the_turn_is_not_model_time(self):
+        # The turn ends at 17 s; a loop tick arrives 20 minutes later.
+        t = one_turn().prompt(1217, "tick", meta=True).model(1220, "m3", stop="end_turn")
+        led = ledger(t)
+        self.assertEqual(led.between_turns_s, 1200)
+        self.assertEqual(led.model_s, 9)
+        self.assertEqual(led.you_s, 0)
+
+    def test_a_reminder_injected_mid_turn_does_not_split_model_time(self):
+        t = (Transcript().prompt(0).prompt(1, "reminder", meta=True)
+             .model(5, "m1", stop="end_turn"))
+        led = ledger(t)
+        self.assertEqual(led.model_s, 5)
+        self.assertEqual(led.between_turns_s, 0)
+
+    def test_the_rest_of_a_turn_ending_response_is_still_model_time(self):
+        t = (Transcript().prompt(0)
+             .model(4, "m1", blocks=("thinking",), stop="end_turn")
+             .model(6, "m1", blocks=("text",), stop="end_turn"))
+        led = ledger(t)
+        self.assertEqual(led.model_s, 6)
+        self.assertEqual(led.between_turns_s, 0)
+
+    def test_long_gaps_are_idle_and_left_out(self):
+        t = Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1").result(4000, "t1")
+        led = ledger(t, idle_cap=timedelta(minutes=30))
+        self.assertEqual(led.idle_s, 3998)
+        self.assertEqual(led.tool_s, {})
+        led = ledger(t, idle_cap=timedelta(hours=2))
+        self.assertEqual(led.tool_s, {"Bash": 3998})
+
+    def test_approving_a_tool_is_your_time(self):
+        t = (Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1")
+             .result(32, "t1", approved_by="user_temporary"))
+        led = ledger(t)
+        self.assertEqual(led.you_s, 30)
+        self.assertEqual(led.approving_s, 30)
+        self.assertEqual(led.tool_s, {})
+
+    def test_answering_a_question_is_your_time(self):
+        t = (Transcript().prompt(0).tool_call(2, "m1", "AskUserQuestion", "q1")
+             .result(62, "q1"))
+        led = ledger(t)
+        self.assertEqual(led.answering_s, 60)
+        self.assertEqual(led.you_s, 60)
+        self.assertEqual(led.human_tool_calls, 1)
+        self.assertEqual(led.code_tool_calls, 0)
+
+    def test_a_subagent_counts_as_ai(self):
+        t = Transcript().prompt(0).tool_call(2, "m1", "Agent", "a1").result(122, "a1")
+        led = ledger(t)
+        self.assertEqual(led.subagent_s, 120)
+        self.assertEqual(led.ai_s, 122)
+        self.assertEqual(led.ai_tool_calls, 1)
+
+    def test_extra_ai_and_human_tools_can_be_named(self):
+        t = (Transcript().prompt(0).tool_call(2, "m1", "WebSearch", "w1").result(12, "w1")
+             .tool_call(13, "m2", "mcp__chat__ask", "c1").result(43, "c1"))
+        led = ledger(t, ai_tools=("Agent", "WebSearch"), human_tools=("mcp__chat__ask",))
+        self.assertEqual(led.subagent_s, 10)
+        self.assertEqual(led.answering_s, 30)
+
+    def test_api_errors_are_their_own_bucket(self):
+        t = (Transcript().prompt(0).api_error(900).api_error(1800)
+             .model(1810, "m1", stop="end_turn"))
+        led = ledger(t)
+        self.assertEqual(led.api_error_s, 1800)
+        self.assertEqual(led.model_s, 10)
+
+    def test_subagent_records_inside_the_main_file_are_ignored(self):
+        t = (Transcript().prompt(0).tool_call(2, "m1", "Agent", "a1")
+             .model(50, "s1", stop="end_turn", sidechain=True)
+             .result(100, "a1"))
+        led = ledger(t)
+        self.assertEqual(led.subagent_s, 98)
+        self.assertEqual(led.model_steps, 1)
+
+
+class Steps(unittest.TestCase):
+    def test_one_response_logged_per_block_counts_once(self):
+        t = (Transcript().prompt(0)
+             .model(1, "m1", blocks=("thinking",), stop="end_turn", tokens=40)
+             .model(2, "m1", blocks=("text",), stop="end_turn", tokens=40))
+        led = ledger(t)
+        self.assertEqual(led.model_steps, 1)
+        self.assertEqual(led.output_tokens, 40)
+
+    def test_sessions_add_up(self):
+        led = build([read_session(one_turn().write()), read_session(one_turn().write())])
+        self.assertEqual(led.sessions, 2)
+        self.assertEqual(led.model_s, 12)
+        self.assertEqual(led.tool_calls, {"Bash": 2})
+
+
+class Robustness(unittest.TestCase):
+    def test_bad_lines_are_skipped_and_counted(self):
+        t = one_turn().raw("{not json").raw("[1, 2]").raw("")
+        led = ledger(t)
+        self.assertEqual(led.skipped_lines, 2)
+        self.assertEqual(led.model_s, 6)
+
+    def test_records_without_timestamps_are_ignored(self):
+        t = one_turn().raw(json.dumps({"type": "assistant", "message": {"id": "x"}}))
+        self.assertEqual(ledger(t).model_s, 6)
+
+    def test_an_empty_file_gives_a_plain_message(self):
+        led = ledger(Transcript())
+        self.assertEqual(led.busy_s, 0)
+        self.assertIn("No agent activity", render(led))
+
+    def test_folders_skip_subagent_transcripts(self):
+        root = Path(tempfile.mkdtemp())
+        project = root / "-Users-me-code"
+        (project / "abc" / "subagents").mkdir(parents=True)
+        main_file = one_turn().write(project)
+        one_turn().write(project / "abc" / "subagents")
+        self.assertEqual(find_sessions([root]), [main_file])
+
+
+SECRET = "sk-test-DO-NOT-PRINT-4242"
+
+
+class Privacy(unittest.TestCase):
+    """Reports carry numbers and tool names only."""
+
+    def transcript(self):
+        return (Transcript().prompt(0, f"my key is {SECRET}")
+                .tool_call(2, "m1", "Bash", "t1", tool_input={"command": f"echo {SECRET}"})
+                .result(5, "t1", output=SECRET)
+                .model(6, "m2", stop="end_turn"))
+
+    def test_text_report_never_contains_content(self):
+        out = render(ledger(self.transcript()))
+        self.assertNotIn(SECRET, out)
+        self.assertNotIn("my key", out)
+
+    def test_json_report_never_contains_content(self):
+        out = json.dumps(ledger(self.transcript()).to_dict())
+        self.assertNotIn(SECRET, out)
+        self.assertNotIn("model words", out)
+
+
+class Cli(unittest.TestCase):
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_text_report(self):
+        code, out, _ = self.run_cli(str(one_turn().write()))
+        self.assertEqual(code, 0)
+        self.assertIn("How much of this agent was actually AI", out)
+        self.assertIn("The model was 35% of that time", out)
+
+    def test_json_report(self):
+        code, out, _ = self.run_cli("--json", str(one_turn().write()))
+        data = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["seconds"]["model"], 6)
+        self.assertEqual(data["steps"]["tool_calls"], {"Bash": 1})
+
+    def test_no_transcripts_is_an_error(self):
+        code, _, err = self.run_cli(tempfile.mkdtemp())
+        self.assertEqual(code, 1)
+        self.assertIn("no session transcripts", err)
+
+    def test_idle_must_be_positive(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli("--idle", "0", str(one_turn().write()))
+
+
+if __name__ == "__main__":
+    unittest.main()

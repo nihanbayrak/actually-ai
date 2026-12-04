@@ -1,0 +1,167 @@
+"""Read Claude Code session transcripts (JSONL) into a flat list of timed events.
+
+Only timestamps, record kinds, tool names and token counts are kept. Prompt text,
+model output and tool inputs are never stored, so nothing private can leak into a
+report.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable, Iterator, Optional
+
+# Kinds of event. A gap between two events is charged to the kind that ends it.
+PROMPT = "prompt"          # you typed something
+TRIGGER = "trigger"        # a prompt you did not type: a scheduled task, a /loop tick
+MODEL = "model"            # the model finished a step (thinking, text or a tool call)
+TOOL = "tool"              # a tool returned its result
+HOOK = "hook"              # hooks ran at the end of a turn
+API_ERROR = "api_error"    # the API failed and Claude Code retried
+OTHER = "other"            # compaction and other housekeeping
+
+
+@dataclass(frozen=True)
+class Event:
+    ts: datetime
+    kind: str
+    tool: Optional[str] = None          # TOOL events: which tool
+    approved_by_user: bool = False      # TOOL events: you clicked allow
+    message_id: Optional[str] = None    # MODEL events: one model response
+    output_tokens: int = 0              # MODEL events: tokens that response wrote
+    ends_turn: bool = False             # MODEL events: the model handed back control
+
+
+@dataclass
+class Session:
+    path: Path
+    events: list
+    tool_calls: dict       # tool name -> calls the model made
+    skipped_lines: int = 0
+
+
+def _ts(value) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _blocks(message) -> list:
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _approved_by_user(record: dict) -> bool:
+    decision = record.get("permissionDecision")
+    if not isinstance(decision, dict):
+        return False
+    source = decision.get("source")
+    return isinstance(source, str) and source.startswith("user")
+
+
+def _records(path: Path) -> Iterator[Optional[dict]]:
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                yield None
+                continue
+            yield record if isinstance(record, dict) else None
+
+
+def read_session(path: Path) -> Session:
+    """Parse one transcript. Subagent records (sidechains) are left out; the main
+    thread sees a subagent as one long call to the Agent or Task tool."""
+    events: list = []
+    tool_names: dict = {}   # tool_use id -> tool name
+    tool_calls: dict = {}
+    skipped = 0
+
+    for record in _records(path):
+        if record is None:
+            skipped += 1
+            continue
+        if record.get("isSidechain"):
+            continue
+        ts = _ts(record.get("timestamp"))
+        kind = record.get("type")
+        message = record.get("message")
+
+        if kind == "assistant":
+            if ts is None:
+                continue
+            for block in _blocks(message):
+                if block.get("type") == "tool_use":
+                    name = str(block.get("name") or "unknown")
+                    if block.get("id"):
+                        tool_names[block["id"]] = name
+                    tool_calls[name] = tool_calls.get(name, 0) + 1
+            usage = message.get("usage") if isinstance(message, dict) else None
+            out = usage.get("output_tokens") if isinstance(usage, dict) else 0
+            stop = message.get("stop_reason") if isinstance(message, dict) else None
+            events.append(Event(
+                ts, MODEL,
+                message_id=message.get("id") if isinstance(message, dict) else None,
+                output_tokens=out if isinstance(out, int) else 0,
+                ends_turn=stop == "end_turn",
+            ))
+
+        elif kind == "user":
+            if ts is None:
+                continue
+            results = [b for b in _blocks(message) if b.get("type") == "tool_result"]
+            if record.get("isMeta"):
+                # Injected by Claude Code rather than typed: scheduled prompts,
+                # reminders, command output. The ledger decides if it starts a turn.
+                if not results:
+                    events.append(Event(ts, TRIGGER))
+            elif results:
+                name = tool_names.get(results[0].get("tool_use_id"), "unknown")
+                events.append(Event(ts, TOOL, tool=name,
+                                    approved_by_user=_approved_by_user(record)))
+            else:
+                events.append(Event(ts, PROMPT))
+
+        elif kind == "system":
+            if ts is None:
+                continue
+            subtype = record.get("subtype")
+            if subtype == "stop_hook_summary":
+                events.append(Event(ts, HOOK))
+            elif subtype == "api_error":
+                events.append(Event(ts, API_ERROR))
+            else:
+                events.append(Event(ts, OTHER))
+
+    events.sort(key=lambda e: e.ts)
+    return Session(path, events, tool_calls, skipped)
+
+
+def find_sessions(paths: Iterable[Path]) -> list:
+    """Expand files and directories into transcript files. A directory yields the
+    .jsonl files in it and in its direct subfolders (one per project under
+    ~/.claude/projects), never the subagents/ folders."""
+    found: list = []
+    for p in paths:
+        p = p.expanduser()
+        if p.is_file():
+            found.append(p)
+        elif p.is_dir():
+            for f in sorted(p.glob("*.jsonl")) + sorted(p.glob("*/*.jsonl")):
+                if "subagents" not in f.parts:
+                    found.append(f)
+    return found
+
+
+def latest_session(root: Path) -> Optional[Path]:
+    files = find_sessions([root])
+    return max(files, key=lambda f: f.stat().st_mtime) if files else None
