@@ -18,5 +18,5 @@ Steps
 
 Not counted above
   Waiting on you             1m 14s   (of which 14s deciding on tool calls)
-  Between turns             20m 00s   (scheduled or automatic prompts)
+  Between turns             20m 00s   (background tasks, scheduled prompts)
   Idle gaps                      0s

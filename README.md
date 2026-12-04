@@ -11,36 +11,35 @@ never prints a word of your prompts, the model's answers or the tools' inputs.
 
 ```
 $ actually-ai --all
-Where this agent's time went   (202 sessions)
+Where this agent's time went   (204 sessions)
 
-  The agent was busy for about 68h 08m. Of that time, the model and its
-  subagents took 48%, ordinary code 37% and API errors and retries 15%.
-  Estimated from log timestamps.
+  The agent was busy for about 58h 44m. Of that time, the model and its
+  subagents took 57% and ordinary code 43%. Estimated from log timestamps.
 
 Time while the agent worked
-  Model                    █████████████···············  47.2%   32h 09m
-  Subagents                ····························   1.2%   49m 32s
-  Bash                     █████████···················  30.7%   20h 56m
-  javascript_tool (mcp)    █···························   1.9%    1h 15m
+  Model                    ███████████████·············  55.1%   32h 23m
+  Subagents                ····························   1.4%   49m 32s
+  Bash                     ██████████··················  35.7%   21h 00m
+  javascript_tool (mcp)    █···························   2.2%    1h 15m
   ...
-  API errors, retrying     ████························  14.7%   10h 02m
+  API errors, retrying     ····························   0.2%    5m 23s
 
 Your interactions
-  1,123 messages typed, 237 tool calls approved, 1 rejected, 103 questions or plans answered
+  767 messages typed, 139 tool calls approved, 103 questions or plans answered
 
 Steps
-  Model responses            9,140   (9,092,076 output tokens)
-  Tool calls                10,937   (10,812 ran code, 22 started a subagent, 103 asked you)
+  Model responses            9,223   (9,215,160 output tokens)
+  Tool calls                11,057   (10,932 ran code, 22 started a subagent, 103 asked you)
 
 Not counted above
-  Waiting on you            51h 31m   (of which 5h 23m deciding on tool calls, 4h 23m answering its questions)
-  Between turns             13h 04m   (scheduled or automatic prompts)
+  Waiting on you            44h 39m   (of which 5h 15m deciding on tool calls, 4h 23m answering its questions)
+  Between turns             19h 24m   (background tasks, scheduled prompts)
 ```
 
 That is my own machine, on 4 December 2026. I build with Claude Code every day and
 wanted to see what an "AI agent" session is actually made of. In my sessions the model
-takes about half of the time the agent is busy, and ordinary code, mostly shell
-commands, about a third. For every hour the agent was busy, it sat waiting on me for
+takes more than half of the time the agent is busy, and ordinary code, mostly shell
+commands, about two fifths. For every hour the agent was busy, it sat waiting on me for
 about 45 minutes. That is time until my next message, not time I spent actively working.
 A tenth of that waiting was me deciding whether to allow tool calls.
 
@@ -101,15 +100,26 @@ between two events is charged to the event that ended it:
 | a tool result you had to approve or reject | You, deciding |
 | an `AskUserQuestion` or `ExitPlanMode` result | You, answering |
 | a prompt you typed | You |
-| a prompt you did not type (a scheduled task, a `/loop` tick) after the turn ended | Between turns, not counted |
+| a notice that a background task finished or a scheduled task is due | Between turns, not counted |
+| another prompt you did not type (a `/loop` tick, for example) after the turn ended | Between turns, not counted |
 | stop hooks | Hooks |
-| an API error | API errors, retrying |
+| an API error, no more than 5 minutes after the event before it | API errors, retrying |
 | compaction or other housekeeping during a turn | Housekeeping |
-| anything longer than `--idle` | Idle, not counted |
+| anything longer than `--idle`, or longer than 5 minutes when it ends in an API error | Idle, not counted |
 
 The percentages are shares of the time the agent was working: Model, Subagents,
 tools, hooks, API errors and housekeeping. Your time and idle time are shown below them, not mixed in.
 A housekeeping note written between turns is passed over, so it does not cut your wait in two.
+
+Retries are seconds apart. In my logs the long gaps before an API error were mostly
+dropped streams about a quarter of an hour apart, and the two I could compare with my
+Mac's power log were almost entirely sleep.
+
+Claude Code also writes records that look like yours. Task notices, compaction
+summaries, interrupt notices and the output of local commands are not counted as
+messages, and a permission decision made by a saved rule is not counted as yours.
+Compaction summaries are left out of the timing too, because their timestamps can be
+hours old.
 
 The counts under "Your interactions" are what the log recorded. A message that starts a
 new task and a message that fixes the agent's mistake look the same, so the total is not
@@ -121,6 +131,12 @@ It is a stopwatch built from timestamps, so read the numbers as a good estimate.
 
 - **Model time includes the network.** Time to first token, queueing and streaming
   all land in Model, because the log cannot tell them apart.
+- **Sleep can still look like work.** A laptop that sleeps in the middle of a model
+  response or a tool call adds that time to it, up to `--idle`.
+- **Messages you send while the agent is working are mostly missing.** Claude Code logs
+  them as queued attachments, which are not read. In my logs that was about 50 messages.
+- **Some approvals may not be new clicks.** In desktop and SDK sessions, a call allowed
+  by an earlier yes for the whole session can still be labelled as your decision.
 - **Parallel tool calls are split by finish order.** When the model starts two tools at
   once, the first to finish gets the time up to its result and the second gets the rest.
 - **Approving a tool includes running it.** If you had to click allow, the whole gap

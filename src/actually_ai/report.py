@@ -114,7 +114,7 @@ def render(led: Ledger, top: int = 8) -> str:
         "Not counted above",
         f"  Waiting on you           {_dur(led.you_s):>8}"
         + _of_which(led),
-        f"  Between turns            {_dur(led.between_turns_s):>8}   (scheduled or automatic prompts)",
+        f"  Between turns            {_dur(led.between_turns_s):>8}   (background tasks, scheduled prompts)",
         f"  Idle gaps                {_dur(led.idle_s):>8}",
     ]
     if led.skipped_lines:

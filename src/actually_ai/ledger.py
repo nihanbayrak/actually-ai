@@ -3,7 +3,9 @@
 A transcript only records when things finished. So the time before a model step is
 model time, the time before a tool result is that tool's time, and the time before
 your prompt is your time. Gaps longer than the idle cap are counted as idle and kept
-out of every share: a laptop asleep in the middle of a build is not build time.
+out of every share: a laptop asleep in the middle of a build is not build time. Before
+an API error the limit is five minutes, because a retry wait is short and a long one is
+usually a request that stalled while the machine slept.
 """
 
 from __future__ import annotations
@@ -11,8 +13,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from .parse import (API_ERROR, HOOK, MODEL, OTHER, PROMPT, TOOL, TRIGGER, Event,
-                    Session)
+from .parse import (API_ERROR, HOOK, MODEL, NOTICE, OTHER, PROMPT, TOOL, TRIGGER,
+                    Event, Session)
+
+# A longer gap than this before an API error is idle, not retrying.
+API_ERROR_CAP_S = 300.0
 
 # Tools that are themselves a model at work. Their time counts as AI, not as code.
 DEFAULT_AI_TOOLS = ("Agent", "Task")
@@ -30,7 +35,7 @@ class Ledger:
     you_s: float = 0.0
     approving_s: float = 0.0     # part of you_s: waiting for you to allow or reject a tool
     answering_s: float = 0.0     # part of you_s: answering the agent's questions
-    between_turns_s: float = 0.0  # idle until a prompt you did not type arrived
+    between_turns_s: float = 0.0  # waiting for a background task or a prompt you did not type
     prompts: int = 0             # messages you typed
     approvals: int = 0           # tool calls you allowed
     rejections: int = 0          # tool calls you rejected
@@ -156,7 +161,7 @@ def _add(led: Ledger, session: Session, cap: float) -> None:
                 anonymous_steps += 1
                 led.output_tokens += e.output_tokens
     for e in session.events:
-        if e.kind == PROMPT:
+        if e.kind == PROMPT and e.typed:
             led.prompts += 1
         elif e.kind == TOOL and e.tool in led.human_tools:
             led.answers += 1
@@ -185,7 +190,7 @@ def _turn_open_after(e: Event, was_open: bool) -> bool:
         return not e.ends_turn
     if e.kind == HOOK:
         return False   # stop hooks run once a turn is over
-    if e.kind in (PROMPT, TRIGGER, TOOL):
+    if e.kind in (PROMPT, TRIGGER, NOTICE, TOOL):
         return True
     return was_open    # API errors and housekeeping happen inside a turn
 
@@ -194,10 +199,12 @@ def _charge(led: Ledger, prev: Event, cur: Event, turn_open: bool, cap: float) -
     gap = (cur.ts - prev.ts).total_seconds()
     if gap <= 0:
         return
-    if gap > cap:
+    if gap > cap or (cur.kind == API_ERROR and gap > API_ERROR_CAP_S):
         led.idle_s += gap
     elif cur.kind == PROMPT:
         led.you_s += gap
+    elif cur.kind == NOTICE:
+        led.between_turns_s += gap
     elif cur.kind == HOOK:
         led.hook_s += gap
     elif not turn_open and not (cur.kind == MODEL and cur.message_id

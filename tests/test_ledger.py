@@ -130,11 +130,28 @@ class TimeSplit(unittest.TestCase):
         self.assertEqual(led.answering_s, 30)
 
     def test_api_errors_are_their_own_bucket(self):
+        t = (Transcript().prompt(0).api_error(20).api_error(50)
+             .model(60, "m1", stop="end_turn"))
+        led = ledger(t)
+        self.assertEqual(led.api_error_s, 50)
+        self.assertEqual(led.model_s, 10)
+
+    def test_a_long_wait_before_an_api_error_is_idle_not_retrying(self):
+        # A sleeping laptop logs a dropped stream each time it briefly wakes up.
         t = (Transcript().prompt(0).api_error(900).api_error(1800)
              .model(1810, "m1", stop="end_turn"))
         led = ledger(t)
-        self.assertEqual(led.api_error_s, 1800)
+        self.assertEqual(led.api_error_s, 0)
+        self.assertEqual(led.idle_s, 1800)
         self.assertEqual(led.model_s, 10)
+
+    def test_five_minutes_before_an_api_error_still_counts_as_retrying(self):
+        led = ledger(Transcript().prompt(0).api_error(300))
+        self.assertEqual((led.api_error_s, led.idle_s), (300, 0))
+
+    def test_a_shorter_idle_cap_also_applies_before_an_api_error(self):
+        led = ledger(Transcript().prompt(0).api_error(120), idle_cap=timedelta(minutes=1))
+        self.assertEqual((led.api_error_s, led.idle_s), (0, 120))
 
     def test_subagent_records_inside_the_main_file_are_ignored(self):
         t = (Transcript().prompt(0).tool_call(2, "m1", "Agent", "a1")
@@ -185,6 +202,84 @@ class SteppingIn(unittest.TestCase):
         t = (Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1")
              .result(9, "t1", approved_by="user_reject", decision="reject"))
         self.assertIn("0 tool calls approved, 1 rejected,", render(ledger(t)))
+
+
+class AutomaticMessages(unittest.TestCase):
+    """Claude Code writes some user records itself. They are not messages you typed."""
+
+    def notice(self, t, at):
+        return t.prompt(at, "<task-notification>done</task-notification>",
+                        origin="task-notification")
+
+    def test_the_wait_for_a_background_task_is_not_waiting_on_you(self):
+        t = self.notice(one_turn(), 617).model(620, "m3", stop="end_turn")
+        led = ledger(t)
+        self.assertEqual((led.between_turns_s, led.you_s), (600, 0))
+        self.assertEqual(led.prompts, 1)
+        self.assertEqual(led.model_s, 9)
+
+    def test_a_notice_in_a_turn_that_never_closed_loses_no_time(self):
+        t = Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1").result(4, "t1")
+        t = self.notice(t, 604)
+        led = ledger(t)
+        self.assertEqual(led.between_turns_s, 600)
+        self.assertEqual(led.busy_s + led.you_s + led.between_turns_s + led.idle_s, 604)
+
+    def test_the_model_answering_a_notice_is_model_time(self):
+        t = self.notice(one_turn(), 617).model(625, "m3", stop="end_turn")
+        self.assertEqual(ledger(t).model_s, 14)
+
+    def test_a_message_marked_as_human_is_yours(self):
+        led = ledger(one_turn().prompt(617, origin="human"))
+        self.assertEqual((led.you_s, led.prompts), (600, 2))
+
+    def test_a_compaction_summary_is_not_a_message_and_its_old_time_is_ignored(self):
+        t = (Transcript().prompt(0).model(10, "m1", stop="end_turn")
+             .prompt(1000).tool_call(1002, "m2", "Bash", "t1").result(1004, "t1")
+             .system(1034, "compact_boundary").compact_summary(500)
+             .model(1040, "m3", stop="end_turn"))
+        led = ledger(t)
+        self.assertEqual(led.prompts, 2)
+        self.assertEqual(led.you_s, 990)
+        self.assertEqual(led.other_s, 30)
+        self.assertEqual(led.model_s, 18)
+
+    def test_an_interrupt_marker_is_not_a_message_you_typed(self):
+        t = (Transcript().prompt(0).model(5, "m1")
+             .prompt(8, [{"type": "text", "text": "[Request interrupted by user]"}]))
+        led = ledger(t)
+        self.assertEqual(led.prompts, 1)
+        self.assertEqual(led.you_s, 3)
+
+    def test_a_slash_command_counts_once_not_again_for_its_output(self):
+        t = (Transcript().prompt(0, "<command-name>/cost</command-name>")
+             .prompt(1, "<local-command-stdout>done</local-command-stdout>"))
+        self.assertEqual(ledger(t).prompts, 1)
+
+    def test_a_message_that_only_mentions_those_markers_is_counted(self):
+        led = ledger(Transcript().prompt(0, "why do I see [Request interrupted by user]?"))
+        self.assertEqual(led.prompts, 1)
+
+
+class SavedRules(unittest.TestCase):
+    """Claude Code can label a call that matched a saved rule as the user's decision."""
+
+    def run_bash(self, **kw):
+        return ledger(Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1")
+                      .result(32, "t1", **kw))
+
+    def test_a_saved_allow_rule_is_not_an_approval(self):
+        led = self.run_bash(approved_by="user_permanent", reason_type="rule")
+        self.assertEqual((led.approvals, led.you_s), (0, 0))
+        self.assertEqual(led.tool_s, {"Bash": 30})
+
+    def test_a_saved_deny_rule_is_not_your_rejection(self):
+        led = self.run_bash(approved_by="user_reject", decision="reject", reason_type="rule")
+        self.assertEqual((led.rejections, led.you_s), (0, 0))
+
+    def test_saying_yes_and_do_not_ask_again_is_an_approval(self):
+        led = self.run_bash(approved_by="user_permanent")
+        self.assertEqual((led.approvals, led.approving_s), (1, 30))
 
 
 class Steps(unittest.TestCase):
@@ -249,6 +344,7 @@ class Privacy(unittest.TestCase):
 
     def transcript(self):
         return (Transcript().prompt(0, f"my key is {SECRET}")
+                .prompt(1, f"<local-command-stdout>{SECRET}</local-command-stdout>")
                 .tool_call(2, "m1", "Bash", "t1", tool_input={"command": f"echo {SECRET}"})
                 .result(5, "t1", output=SECRET)
                 .model(6, "m2", stop="end_turn"))
