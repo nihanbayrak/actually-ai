@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "actually-ai"
-version = "0.1.0"
-description = "How much of your coding agent's time was actually the model? Reads Claude Code session logs locally."
+version = "0.2.0"
+description = "Where your coding agent's time goes, and how often it needs you. Reads Claude Code session logs locally."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Nihan Bayrak" }]

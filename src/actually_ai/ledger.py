@@ -30,6 +30,9 @@ class Ledger:
     approving_s: float = 0.0     # part of you_s: waiting for you to allow a tool
     answering_s: float = 0.0     # part of you_s: answering the agent's questions
     between_turns_s: float = 0.0  # idle until a prompt you did not type arrived
+    prompts: int = 0             # messages you typed
+    approvals: int = 0           # tool calls you had to allow
+    answers: int = 0             # questions or plans the agent put to you
     api_error_s: float = 0.0
     other_s: float = 0.0
     idle_s: float = 0.0
@@ -93,7 +96,8 @@ class Ledger:
             "share_of_busy": {
                 "ai": round(self.share(self.ai_s), 4),
                 "code": round(self.share(self.code_s), 4),
-                "waiting_on_api": round(self.share(self.api_error_s + self.other_s), 4),
+                "api_errors": round(self.share(self.api_error_s), 4),
+                "other": round(self.share(self.other_s), 4),
             },
             "steps": {
                 "model": self.model_steps,
@@ -101,6 +105,11 @@ class Ledger:
                 "ai_tool_calls": self.ai_tool_calls,
                 "code_tool_calls": self.code_tool_calls,
                 "human_tool_calls": self.human_tool_calls,
+            },
+            "you_stepped_in": {
+                "prompts": self.prompts,
+                "approvals": self.approvals,
+                "answers": self.answers,
             },
             "output_tokens": self.output_tokens,
             "ai_tools": list(self.ai_tools),
@@ -136,6 +145,13 @@ def _add(led: Ledger, session: Session, cap: float) -> None:
             else:
                 anonymous_steps += 1
                 led.output_tokens += e.output_tokens
+    for e in session.events:
+        if e.kind == PROMPT:
+            led.prompts += 1
+        elif e.kind == TOOL and e.tool in led.human_tools:
+            led.answers += 1
+        elif e.kind == TOOL and e.approved_by_user:
+            led.approvals += 1
     led.model_steps += len(tokens_by_message) + anonymous_steps
     led.output_tokens += sum(tokens_by_message.values())
 

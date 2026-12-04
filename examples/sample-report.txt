@@ -1,19 +1,22 @@
-How much of this agent was actually AI   (1 session)
+Where this agent's time went   (1 session)
 
-  The agent worked for 3m 37s. The model was 80% of that time and ordinary
-  code 20%.
+  The agent was busy for about 3m 37s. Of that time, the model and its
+  subagents took 80% and ordinary code 20%. Estimated from log timestamps.
 
 Time while the agent worked
   Model                    ██████████··················  36.0%    1m 18s
-  Subagents (also AI)      ████████████················  43.8%    1m 35s
+  Subagents                ████████████················  43.8%    1m 35s
   Bash                     █████·······················  19.4%       42s
   Hooks                    ····························   0.4%        1s
+
+You stepped in
+  2 messages typed, 1 tool call approved, 0 questions or plans answered
 
 Steps
   Model responses               11   (1,020 output tokens)
   Tool calls                     8   (7 ran code, 1 started a subagent)
 
 Not counted above
-  Waiting for you            1m 14s   (of which 14s approving tools)
+  Waiting on you             1m 14s   (of which 14s approving tools)
   Between turns             20m 00s   (scheduled or automatic prompts)
   Idle gaps                      0s

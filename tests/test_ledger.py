@@ -123,6 +123,39 @@ class TimeSplit(unittest.TestCase):
         self.assertEqual(led.model_steps, 1)
 
 
+class Headline(unittest.TestCase):
+    def test_housekeeping_is_not_called_an_api_error(self):
+        t = Transcript().prompt(0)
+        t._add({"type": "system", "subtype": "compact_boundary", "timestamp": t._ts(50)})
+        t.model(70, "m1", stop="end_turn")
+        led = ledger(t)
+        out = " ".join(render(led).split())
+        self.assertNotIn("API error", out)
+        self.assertIn("housekeeping such as compaction 71%", out)
+        self.assertEqual(led.to_dict()["share_of_busy"]["api_errors"], 0)
+        self.assertAlmostEqual(led.to_dict()["share_of_busy"]["other"], 0.7143)
+
+    def test_api_errors_are_named_when_present(self):
+        t = (Transcript().prompt(0).api_error(60).model(80, "m1", stop="end_turn"))
+        out = " ".join(render(ledger(t)).split())
+        self.assertIn("API errors and retries 75%", out)
+        self.assertNotIn("housekeeping", out)
+
+
+class SteppingIn(unittest.TestCase):
+    def test_prompts_approvals_and_answers_are_counted(self):
+        t = (Transcript().prompt(0)
+             .tool_call(2, "m1", "Bash", "t1").result(9, "t1", approved_by="user_temporary")
+             .tool_call(10, "m2", "Bash", "t2").result(11, "t2")
+             .tool_call(12, "m3", "AskUserQuestion", "q1").result(40, "q1")
+             .model(42, "m4", stop="end_turn")
+             .prompt(60).prompt(61, "tick", meta=True))
+        led = ledger(t)
+        self.assertEqual((led.prompts, led.approvals, led.answers), (2, 1, 1))
+        self.assertIn("2 messages typed, 1 tool call approved, 1 question or plan answered",
+                      render(led))
+
+
 class Steps(unittest.TestCase):
     def test_one_response_logged_per_block_counts_once(self):
         t = (Transcript().prompt(0)
@@ -197,8 +230,8 @@ class Cli(unittest.TestCase):
     def test_text_report(self):
         code, out, _ = self.run_cli(str(one_turn().write()))
         self.assertEqual(code, 0)
-        self.assertIn("How much of this agent was actually AI", out)
-        self.assertIn("The model was 35% of that time", out)
+        self.assertIn("Where this agent's time went", out)
+        self.assertIn("the model took 35%", out)
 
     def test_json_report(self):
         code, out, _ = self.run_cli("--json", str(one_turn().write()))

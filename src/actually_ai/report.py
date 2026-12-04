@@ -59,12 +59,15 @@ def _of_which(led: Ledger) -> str:
 
 def _headline(led: Ledger) -> str:
     pct = lambda secs: f"{led.share(secs) * 100:.0f}%"  # noqa: E731
-    text = (f"The agent worked for {_dur(led.busy_s)}. The model was {pct(led.ai_s)} "
-            f"of that time and ordinary code {pct(led.code_s)}")
-    waiting = led.api_error_s + led.other_s
-    if led.share(waiting) >= 0.01:
-        text += f"; {pct(waiting)} went to API errors and retries"
-    return text + "."
+    model = "the model and its subagents" if led.subagent_s >= 0.5 else "the model"
+    parts = [f"{model} took {pct(led.ai_s)}", f"ordinary code {pct(led.code_s)}"]
+    if led.share(led.api_error_s) >= 0.01:
+        parts.append(f"API errors and retries {pct(led.api_error_s)}")
+    if led.share(led.other_s) >= 0.01:
+        parts.append(f"housekeeping such as compaction {pct(led.other_s)}")
+    listed = ", ".join(parts[:-1]) + " and " + parts[-1]
+    return (f"The agent was busy for about {_dur(led.busy_s)}. Of that time, {listed}. "
+            "Estimated from log timestamps.")
 
 
 def render(led: Ledger, top: int = 8) -> str:
@@ -72,7 +75,7 @@ def render(led: Ledger, top: int = 8) -> str:
         return "No agent activity found. Is this a Claude Code session transcript?\n"
 
     lines = [
-        f"How much of this agent was actually AI   "
+        f"Where this agent's time went   "
         f"({led.sessions} session{'s' if led.sessions != 1 else ''})",
         "",
         *textwrap.wrap(_headline(led), 76, initial_indent="  ", subsequent_indent="  "),
@@ -81,7 +84,7 @@ def render(led: Ledger, top: int = 8) -> str:
         _row("Model", led.model_s, led),
     ]
     if led.subagent_s:
-        lines.append(_row("Subagents (also AI)", led.subagent_s, led))
+        lines.append(_row("Subagents", led.subagent_s, led))
     tools = sorted(((n, s) for n, s in led.tool_s.items() if s >= 0.5), key=lambda kv: -kv[1])
     for name, secs in tools[:top]:
         lines.append(_row(_tool_label(name), secs, led))
@@ -93,16 +96,21 @@ def render(led: Ledger, top: int = 8) -> str:
     if led.api_error_s >= 0.5:
         lines.append(_row("API errors, retrying", led.api_error_s, led))
     if led.other_s >= 0.5:
-        lines.append(_row("Other (compaction...)", led.other_s, led))
+        lines.append(_row("Housekeeping", led.other_s, led))
 
     lines += [
+        "",
+        "You stepped in",
+        f"  {led.prompts:,} message{'s' if led.prompts != 1 else ''} typed, "
+        f"{led.approvals:,} tool call{'s' if led.approvals != 1 else ''} approved, "
+        f"{led.answers:,} question{'s' if led.answers != 1 else ''} or plan{'s' if led.answers != 1 else ''} answered",
         "",
         "Steps",
         f"  Model responses          {led.model_steps:>7,}   ({led.output_tokens:,} output tokens)",
         f"  Tool calls               {sum(led.tool_calls.values()):>7,}   " + _call_kinds(led),
         "",
         "Not counted above",
-        f"  Waiting for you          {_dur(led.you_s):>8}"
+        f"  Waiting on you           {_dur(led.you_s):>8}"
         + _of_which(led),
         f"  Between turns            {_dur(led.between_turns_s):>8}   (scheduled or automatic prompts)",
         f"  Idle gaps                {_dur(led.idle_s):>8}",
