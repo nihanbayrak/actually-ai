@@ -51,7 +51,7 @@ cd actually-ai
 PYTHONPATH=src python3 -m actually_ai
 ```
 
-Python 3.9 or newer. No dependencies.
+Python 3.10 or newer. No dependencies.
 
 ## Use
 

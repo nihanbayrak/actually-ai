@@ -9,7 +9,7 @@ description = "How much of your coding agent's time was actually the model? Read
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Nihan Bayrak" }]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = []
 keywords = ["claude-code", "agents", "llm", "observability", "cli"]
 classifiers = [
