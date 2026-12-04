@@ -20,12 +20,18 @@ class Transcript:
         self.lines.append(json.dumps(record))
         return self
 
-    def prompt(self, at, text="a prompt", meta=False):
+    def prompt(self, at, text="a prompt", meta=False, origin=None):
         rec = {"type": "user", "timestamp": self._ts(at),
                "message": {"role": "user", "content": text}}
         if meta:
             rec["isMeta"] = True
+        if origin:
+            rec["origin"] = {"kind": origin}
         return self._add(rec)
+
+    def compact_summary(self, at):
+        return self._add({"type": "user", "timestamp": self._ts(at), "isCompactSummary": True,
+                          "message": {"role": "user", "content": "summary words"}})
 
     def model(self, at, msg_id, blocks=("text",), stop="tool_use", tokens=10,
               tool=None, tool_id=None, tool_input=None, sidechain=False):
@@ -47,12 +53,15 @@ class Transcript:
                           tool=tool, tool_id=tool_id, tool_input=tool_input)
 
     def result(self, at, tool_id, approved_by="config", output="tool output",
-               decision="accept"):
+               decision="accept", reason_type=None):
+        permission = {"decision": decision, "source": approved_by}
+        if reason_type:
+            permission["reasonType"] = reason_type
         return self._add({
             "type": "user", "timestamp": self._ts(at),
             "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": tool_id, "content": output}]},
-            "permissionDecision": {"decision": decision, "source": approved_by},
+            "permissionDecision": permission,
         })
 
     def system(self, at, subtype):

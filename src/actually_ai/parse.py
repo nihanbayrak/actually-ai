@@ -16,17 +16,22 @@ from typing import Iterable, Iterator, Optional
 # Kinds of event. A gap between two events is charged to the kind that ends it.
 PROMPT = "prompt"          # you typed something
 TRIGGER = "trigger"        # a prompt you did not type: a scheduled task, a /loop tick
+NOTICE = "notice"          # a background task finished or a scheduled task is due
 MODEL = "model"            # the model finished a step (thinking, text or a tool call)
 TOOL = "tool"              # a tool returned its result
 HOOK = "hook"              # hooks ran at the end of a turn
 API_ERROR = "api_error"    # the API failed and Claude Code retried
 OTHER = "other"            # compaction and other housekeeping
 
+# User records that start like this were written by Claude Code, not typed by you.
+NOT_TYPED = ("[Request interrupted by user", "<local-command-stdout>")
+
 
 @dataclass(frozen=True)
 class Event:
     ts: datetime
     kind: str
+    typed: bool = True                  # PROMPT events: False if Claude Code wrote it
     tool: Optional[str] = None          # TOOL events: which tool
     approved_by_user: bool = False      # TOOL events: you clicked allow
     rejected_by_user: bool = False      # TOOL events: you said no
@@ -59,11 +64,29 @@ def _blocks(message) -> list:
     return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
+def _origin(record: dict) -> Optional[str]:
+    origin = record.get("origin")
+    return origin.get("kind") if isinstance(origin, dict) else None
+
+
+def _typed(record: dict) -> bool:
+    """Whether a prompt record is something you typed. Its text is only checked for a
+    fixed opening and is not kept."""
+    if _origin(record) == "human":
+        return True
+    message = record.get("message")
+    text = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(text, str):
+        text = next((b.get("text") for b in _blocks(message) if b.get("type") == "text"), "")
+    return not str(text).startswith(NOT_TYPED)
+
+
 def _your_decision(record: dict) -> Optional[str]:
     """"accept" or "reject" when you decided on a tool call yourself, else None.
-    Decisions made by settings, rules or hooks are not yours."""
+    Decisions made by settings, rules or hooks are not yours, even when a saved rule
+    that matched is labelled as the user's."""
     decision = record.get("permissionDecision")
-    if not isinstance(decision, dict):
+    if not isinstance(decision, dict) or decision.get("reasonType") == "rule":
         return None
     source = decision.get("source")
     if not (isinstance(source, str) and source.startswith("user")):
@@ -131,7 +154,10 @@ def read_session(path: Path) -> Session:
 
         elif kind == "user":
             results = [b for b in _blocks(message) if b.get("type") == "tool_result"]
-            if record.get("isMeta"):
+            if record.get("isCompactSummary"):
+                # Written by compaction, sometimes with a time hours in the past.
+                continue
+            elif record.get("isMeta"):
                 # Injected by Claude Code rather than typed: scheduled prompts,
                 # reminders, command output. The ledger decides if it starts a turn.
                 if not results:
@@ -142,8 +168,10 @@ def read_session(path: Path) -> Session:
                 events.append(Event(ts, TOOL, tool=name,
                                     approved_by_user=verdict == "accept",
                                     rejected_by_user=verdict == "reject"))
+            elif _origin(record) == "task-notification":
+                events.append(Event(ts, NOTICE))
             else:
-                events.append(Event(ts, PROMPT))
+                events.append(Event(ts, PROMPT, typed=_typed(record)))
 
         else:
             subtype = record.get("subtype")
