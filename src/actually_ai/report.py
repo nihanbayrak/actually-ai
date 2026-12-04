@@ -51,7 +51,7 @@ def _call_kinds(led: Ledger) -> str:
 def _of_which(led: Ledger) -> str:
     parts = []
     if led.approving_s >= 0.5:
-        parts.append(f"{_dur(led.approving_s)} approving tools")
+        parts.append(f"{_dur(led.approving_s)} deciding on tool calls")
     if led.answering_s >= 0.5:
         parts.append(f"{_dur(led.answering_s)} answering its questions")
     return f"   (of which {', '.join(parts)})" if parts else ""
@@ -98,11 +98,13 @@ def render(led: Ledger, top: int = 8) -> str:
     if led.other_s >= 0.5:
         lines.append(_row("Housekeeping", led.other_s, led))
 
+    rejected = f"{led.rejections:,} rejected, " if led.rejections else ""
     lines += [
         "",
-        "You stepped in",
+        "Your interactions",
         f"  {led.prompts:,} message{'s' if led.prompts != 1 else ''} typed, "
         f"{led.approvals:,} tool call{'s' if led.approvals != 1 else ''} approved, "
+        + rejected +
         f"{led.answers:,} question{'s' if led.answers != 1 else ''} or plan{'s' if led.answers != 1 else ''} answered",
         "",
         "Steps",
@@ -117,4 +119,7 @@ def render(led: Ledger, top: int = 8) -> str:
     ]
     if led.skipped_lines:
         lines.append(f"\n  {led.skipped_lines} unreadable line(s) skipped.")
+    if led.undated_records:
+        lines.append(f"\n  {led.undated_records} message or system record(s) without a readable time "
+                     "left out.")
     return "\n".join(lines) + "\n"

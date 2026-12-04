@@ -5,35 +5,36 @@ See where your coding agent's time goes, and how often it needs you.
 `actually-ai` reads the session logs Claude Code keeps on your machine and gives an
 estimated breakdown of elapsed session time: the model working, ordinary code running
 (shell commands, file edits, MCP tools, hooks), and the agent waiting on you. It also
-counts how often you had to step in. It runs locally, needs nothing but Python, and
+counts the messages you typed, the tool calls you approved or rejected and the questions
+you answered. It runs locally, needs nothing but Python, and
 never prints a word of your prompts, the model's answers or the tools' inputs.
 
 ```
 $ actually-ai --all
-Where this agent's time went   (201 sessions)
+Where this agent's time went   (202 sessions)
 
-  The agent was busy for about 67h 56m. Of that time, the model and its
+  The agent was busy for about 68h 08m. Of that time, the model and its
   subagents took 48%, ordinary code 37% and API errors and retries 15%.
   Estimated from log timestamps.
 
 Time while the agent worked
-  Model                    █████████████···············  47.2%   32h 02m
+  Model                    █████████████···············  47.2%   32h 09m
   Subagents                ····························   1.2%   49m 32s
-  Bash                     █████████···················  30.7%   20h 51m
+  Bash                     █████████···················  30.7%   20h 56m
   javascript_tool (mcp)    █···························   1.9%    1h 15m
   ...
-  API errors, retrying     ████························  14.8%   10h 02m
+  API errors, retrying     ████························  14.7%   10h 02m
 
-You stepped in
-  1,116 messages typed, 234 tool calls approved, 103 questions or plans answered
+Your interactions
+  1,123 messages typed, 237 tool calls approved, 1 rejected, 103 questions or plans answered
 
 Steps
-  Model responses            9,090   (9,042,119 output tokens)
-  Tool calls                10,863   (10,738 ran code, 22 started a subagent, 103 asked you)
+  Model responses            9,140   (9,092,076 output tokens)
+  Tool calls                10,937   (10,812 ran code, 22 started a subagent, 103 asked you)
 
 Not counted above
-  Waiting on you            51h 20m   (of which 5h 23m approving tools, 4h 23m answering its questions)
-  Between turns             13h 11m   (scheduled or automatic prompts)
+  Waiting on you            51h 31m   (of which 5h 23m deciding on tool calls, 4h 23m answering its questions)
+  Between turns             13h 04m   (scheduled or automatic prompts)
 ```
 
 That is my own machine, on 4 December 2026. I build with Claude Code every day and
@@ -41,7 +42,7 @@ wanted to see what an "AI agent" session is actually made of. In my sessions the
 takes about half of the time the agent is busy, and ordinary code, mostly shell
 commands, about a third. For every hour the agent was busy, it sat waiting on me for
 about 45 minutes. That is time until my next message, not time I spent actively working.
-A tenth of that waiting was me approving tool calls.
+A tenth of that waiting was me deciding whether to allow tool calls.
 
 ## What the percentage is not
 
@@ -97,17 +98,22 @@ between two events is charged to the event that ended it:
 |---|---|
 | a model response (thinking, text or a tool call) | Model |
 | a tool result | that tool, or Subagents for `Agent` and `Task` |
-| a tool result you had to approve | You, approving |
+| a tool result you had to approve or reject | You, deciding |
 | an `AskUserQuestion` or `ExitPlanMode` result | You, answering |
 | a prompt you typed | You |
 | a prompt you did not type (a scheduled task, a `/loop` tick) after the turn ended | Between turns, not counted |
 | stop hooks | Hooks |
 | an API error | API errors, retrying |
-| compaction or other housekeeping | Housekeeping |
+| compaction or other housekeeping during a turn | Housekeeping |
 | anything longer than `--idle` | Idle, not counted |
 
 The percentages are shares of the time the agent was working: Model, Subagents,
 tools, hooks, API errors and housekeeping. Your time and idle time are shown below them, not mixed in.
+A housekeeping note written between turns is passed over, so it does not cut your wait in two.
+
+The counts under "Your interactions" are what the log recorded. A message that starts a
+new task and a message that fixes the agent's mistake look the same, so the total is not
+the number of times the agent needed rescuing.
 
 ## What it gets wrong
 
@@ -126,7 +132,11 @@ It is a stopwatch built from timestamps, so read the numbers as a good estimate.
   message or approval. Whether you were reading the answer or making coffee, the log
   cannot tell.
 - **The log format is not a public API.** Claude Code can change it in any release. The
-  parser skips what it does not understand and tells you how many lines it skipped.
+  report says how many lines were not readable JSON and how many message or system
+  records had no readable time. Only message and system records are timed; every other
+  record type is passed over, and `--json` lists them by type under `ignored_records`.
+  A system record with an unfamiliar subtype counts as Housekeeping. A renamed field
+  inside a record would not be noticed.
 
 ## Privacy
 
@@ -148,6 +158,9 @@ include the server's name, so look over a report before you share it.
   from the same logs.
 - [cctime](https://github.com/dioptx/cctime) also splits session time and adds a live
   dashboard, cost tracking and stuck-loop detection. If you want a dashboard, use it.
+- [cc-timeline](https://github.com/tomclassless/cc-timeline) is the closest one I know:
+  also standard library only, a very similar split, plus a look inside subagents, weekly
+  and per-project summaries and an HTML timeline.
 - Claude Code can export its own telemetry through OpenTelemetry, which records timings
   directly instead of inferring them from the log.
 

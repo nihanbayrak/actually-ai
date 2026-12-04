@@ -8,7 +8,7 @@ report.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
@@ -29,6 +29,7 @@ class Event:
     kind: str
     tool: Optional[str] = None          # TOOL events: which tool
     approved_by_user: bool = False      # TOOL events: you clicked allow
+    rejected_by_user: bool = False      # TOOL events: you said no
     message_id: Optional[str] = None    # MODEL events: one model response
     output_tokens: int = 0              # MODEL events: tokens that response wrote
     ends_turn: bool = False             # MODEL events: the model handed back control
@@ -39,7 +40,9 @@ class Session:
     path: Path
     events: list
     tool_calls: dict       # tool name -> calls the model made
-    skipped_lines: int = 0
+    skipped_lines: int = 0     # not readable as a JSON object
+    undated_records: int = 0   # message or system records without a readable time
+    ignored_records: dict = field(default_factory=dict)  # other record type -> count
 
 
 def _ts(value) -> Optional[datetime]:
@@ -56,12 +59,17 @@ def _blocks(message) -> list:
     return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
-def _approved_by_user(record: dict) -> bool:
+def _your_decision(record: dict) -> Optional[str]:
+    """"accept" or "reject" when you decided on a tool call yourself, else None.
+    Decisions made by settings, rules or hooks are not yours."""
     decision = record.get("permissionDecision")
     if not isinstance(decision, dict):
-        return False
+        return None
     source = decision.get("source")
-    return isinstance(source, str) and source.startswith("user")
+    if not (isinstance(source, str) and source.startswith("user")):
+        return None
+    verdict = decision.get("decision")
+    return verdict if verdict in ("accept", "reject") else None
 
 
 def _records(path: Path) -> Iterator[Optional[dict]]:
@@ -85,6 +93,8 @@ def read_session(path: Path) -> Session:
     tool_names: dict = {}   # tool_use id -> tool name
     tool_calls: dict = {}
     skipped = 0
+    undated = 0
+    ignored: dict = {}
 
     for record in _records(path):
         if record is None:
@@ -96,9 +106,13 @@ def read_session(path: Path) -> Session:
         kind = record.get("type")
         message = record.get("message")
 
-        if kind == "assistant":
-            if ts is None:
-                continue
+        if kind not in ("assistant", "user", "system"):
+            name = kind if isinstance(kind, str) and kind else "unknown"
+            ignored[name] = ignored.get(name, 0) + 1
+        elif ts is None:
+            undated += 1
+
+        elif kind == "assistant":
             for block in _blocks(message):
                 if block.get("type") == "tool_use":
                     name = str(block.get("name") or "unknown")
@@ -116,8 +130,6 @@ def read_session(path: Path) -> Session:
             ))
 
         elif kind == "user":
-            if ts is None:
-                continue
             results = [b for b in _blocks(message) if b.get("type") == "tool_result"]
             if record.get("isMeta"):
                 # Injected by Claude Code rather than typed: scheduled prompts,
@@ -126,14 +138,14 @@ def read_session(path: Path) -> Session:
                     events.append(Event(ts, TRIGGER))
             elif results:
                 name = tool_names.get(results[0].get("tool_use_id"), "unknown")
+                verdict = _your_decision(record)
                 events.append(Event(ts, TOOL, tool=name,
-                                    approved_by_user=_approved_by_user(record)))
+                                    approved_by_user=verdict == "accept",
+                                    rejected_by_user=verdict == "reject"))
             else:
                 events.append(Event(ts, PROMPT))
 
-        elif kind == "system":
-            if ts is None:
-                continue
+        else:
             subtype = record.get("subtype")
             if subtype == "stop_hook_summary":
                 events.append(Event(ts, HOOK))
@@ -143,7 +155,7 @@ def read_session(path: Path) -> Session:
                 events.append(Event(ts, OTHER))
 
     events.sort(key=lambda e: e.ts)
-    return Session(path, events, tool_calls, skipped)
+    return Session(path, events, tool_calls, skipped, undated, ignored)
 
 
 def find_sessions(paths: Iterable[Path]) -> list:

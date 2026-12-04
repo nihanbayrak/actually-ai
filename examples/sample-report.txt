@@ -9,7 +9,7 @@ Time while the agent worked
   Bash                     █████·······················  19.4%       42s
   Hooks                    ····························   0.4%        1s
 
-You stepped in
+Your interactions
   2 messages typed, 1 tool call approved, 0 questions or plans answered
 
 Steps
@@ -17,6 +17,6 @@ Steps
   Tool calls                     8   (7 ran code, 1 started a subagent)
 
 Not counted above
-  Waiting on you             1m 14s   (of which 14s approving tools)
+  Waiting on you             1m 14s   (of which 14s deciding on tool calls)
   Between turns             20m 00s   (scheduled or automatic prompts)
   Idle gaps                      0s

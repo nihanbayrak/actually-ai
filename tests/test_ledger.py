@@ -84,6 +84,28 @@ class TimeSplit(unittest.TestCase):
         self.assertEqual(led.approving_s, 30)
         self.assertEqual(led.tool_s, {})
 
+    def test_rejecting_a_tool_is_your_time_but_not_an_approval(self):
+        t = (Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1")
+             .result(32, "t1", approved_by="user_reject", decision="reject"))
+        led = ledger(t)
+        self.assertEqual((led.approvals, led.rejections), (0, 1))
+        self.assertEqual(led.approving_s, 30)
+        self.assertEqual(led.tool_s, {})
+
+    def test_a_rejection_by_a_rule_or_hook_is_not_yours(self):
+        t = (Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1")
+             .result(3, "t1", approved_by="hook", decision="reject"))
+        led = ledger(t)
+        self.assertEqual((led.approvals, led.rejections, led.you_s), (0, 0, 0))
+
+    def test_housekeeping_written_after_a_turn_does_not_cut_into_your_time(self):
+        t = (one_turn().system(317, "away_summary").prompt(417)
+             .model(420, "m3", stop="end_turn"))
+        led = ledger(t)
+        self.assertEqual(led.you_s, 400)
+        self.assertEqual(led.between_turns_s, 0)
+        self.assertEqual(led.other_s, 0)
+
     def test_answering_a_question_is_your_time(self):
         t = (Transcript().prompt(0).tool_call(2, "m1", "AskUserQuestion", "q1")
              .result(62, "q1"))
@@ -152,8 +174,17 @@ class SteppingIn(unittest.TestCase):
              .prompt(60).prompt(61, "tick", meta=True))
         led = ledger(t)
         self.assertEqual((led.prompts, led.approvals, led.answers), (2, 1, 1))
-        self.assertIn("2 messages typed, 1 tool call approved, 1 question or plan answered",
-                      render(led))
+        out = render(led)
+        self.assertIn("Your interactions", out)
+        self.assertIn("2 messages typed, 1 tool call approved, 1 question or plan answered", out)
+        self.assertNotIn("rejected", out)
+        self.assertEqual(led.to_dict()["interactions"],
+                         {"prompts": 2, "approvals": 1, "rejections": 0, "answers": 1})
+
+    def test_rejections_are_listed_when_there_are_any(self):
+        t = (Transcript().prompt(0).tool_call(2, "m1", "Bash", "t1")
+             .result(9, "t1", approved_by="user_reject", decision="reject"))
+        self.assertIn("0 tool calls approved, 1 rejected,", render(ledger(t)))
 
 
 class Steps(unittest.TestCase):
@@ -179,9 +210,22 @@ class Robustness(unittest.TestCase):
         self.assertEqual(led.skipped_lines, 2)
         self.assertEqual(led.model_s, 6)
 
-    def test_records_without_timestamps_are_ignored(self):
-        t = one_turn().raw(json.dumps({"type": "assistant", "message": {"id": "x"}}))
-        self.assertEqual(ledger(t).model_s, 6)
+    def test_records_without_a_timestamp_are_counted(self):
+        t = (one_turn()
+             .raw(json.dumps({"type": "assistant", "message": {"id": "x"}}))
+             .raw(json.dumps({"type": "user", "timestamp": "yesterday"})))
+        led = ledger(t)
+        self.assertEqual(led.model_s, 6)
+        self.assertEqual(led.undated_records, 2)
+        self.assertIn("2 message or system record(s) without a readable time", render(led))
+
+    def test_other_record_types_are_listed_in_json_only(self):
+        t = (one_turn().raw(json.dumps({"type": "shiny-new-type"}))
+             .raw(json.dumps({"type": "shiny-new-type"}))
+             .raw(json.dumps({"no": "type"})))
+        led = ledger(t)
+        self.assertEqual(led.to_dict()["ignored_records"], {"shiny-new-type": 2, "unknown": 1})
+        self.assertNotIn("shiny-new-type", render(led))
 
     def test_an_empty_file_gives_a_plain_message(self):
         led = ledger(Transcript())

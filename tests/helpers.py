@@ -46,13 +46,17 @@ class Transcript:
         return self.model(at, msg_id, blocks=("tool_use",), stop="tool_use",
                           tool=tool, tool_id=tool_id, tool_input=tool_input)
 
-    def result(self, at, tool_id, approved_by="config", output="tool output"):
+    def result(self, at, tool_id, approved_by="config", output="tool output",
+               decision="accept"):
         return self._add({
             "type": "user", "timestamp": self._ts(at),
             "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": tool_id, "content": output}]},
-            "permissionDecision": {"decision": "accept", "source": approved_by},
+            "permissionDecision": {"decision": decision, "source": approved_by},
         })
+
+    def system(self, at, subtype):
+        return self._add({"type": "system", "subtype": subtype, "timestamp": self._ts(at)})
 
     def hook(self, at):
         return self._add({"type": "system", "subtype": "stop_hook_summary",
